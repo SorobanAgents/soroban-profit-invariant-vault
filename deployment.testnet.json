@@ -1,0 +1,15 @@
+{
+  "contractId": "CCZMKHD2XWAZY7HWLO4F4RV53LXH3XLX6PNFNVPJPYPIXQGDUDSXGUOX",
+  "wasmHashHex": "8f37e823dbe6b2ca34bf4055854105c57cecb1e1ad8415fde63e44444e2febcb",
+  "wasmSizeKb": "15.21",
+  "uploadTxHash": "5a6986dc169b3c297e15b14c1a9bfde87ff000a47134746a02aec23a4b2b8440",
+  "createTxHash": "03740672e1f967ee36387e92993a1d50a38923a49dc312fca1ca93aa7e48569e",
+  "network": "Stellar Testnet",
+  "tokenAddress": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+  "explorerUrl": "https://stellar.expert/explorer/testnet/contract/CCZMKHD2XWAZY7HWLO4F4RV53LXH3XLX6PNFNVPJPYPIXQGDUDSXGUOX",
+  "verifiedTxs": {
+    "depositVaultTx": "be870cd28d7e22f005f115cabbfeb351e7ec8952d3c7e96b3c3a894acaca1325",
+    "lossRollbackError": "HostError: Error(Contract, #5)",
+    "withdrawVaultTx": "c77a58f5870544268c0e771181793f1b5c4ac2d06df239bb4f835ac907f9a91b"
+  }
+}

@@ -1,0 +1,6 @@
+target/
+node_modules/
+.env*
+*.key.json
+.deployer_key.json
+.DS_Store
