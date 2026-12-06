@@ -27,6 +27,10 @@ cargo build --target wasm32v1-none --release
 
 3/3 Soroban Rust invariant, atomic-rollback, and freeze/withdraw tests passing (`soroban-sdk v27.0.2`).
 
+## Community & Support
+
+- **Discord (`Sparky SorobanAgents`):** [https://discord.gg/NJKWyQ97AV](https://discord.gg/NJKWyQ97AV) (`#profit-vault`, `#wave-issues`, `#dev-help`)
+
 ## License
 
 MIT — SparkyPunk (`SorobanAgents`)
