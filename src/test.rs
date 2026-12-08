@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use super::*;
-use soroban_sdk::{testutils::Address as _, token, Address, Env, IntoVal, Vec};
+use soroban_sdk::{testutils::{Address as _, Ledger}, token, Address, Env, IntoVal, Vec};
 
 #[contract]
 pub struct MockStrategyContract;
@@ -139,4 +139,74 @@ fn test_owner_can_freeze_and_withdraw_safely() {
         &args,
         &10_000_000,
     );
+}
+
+#[test]
+fn test_set_vault_paused_blocks_execution_but_allows_owner_withdraw() {
+    let env = Env::default();
+    let (vault, strat_id, token_addr, owner, agent) = setup_vault(&env);
+    let token_client = token::Client::new(&env, &token_addr);
+
+    vault.deposit_vault(&owner, &agent, &token_addr, &100_000_000, &100_000);
+    vault.set_vault_paused(&owner, &agent, &token_addr, &true);
+
+    let mut args: Vec<Val> = Vec::new(&env);
+    args.push_back(token_addr.into_val(&env));
+    args.push_back(vault.address.into_val(&env));
+    args.push_back(20_000_000i128.into_val(&env));
+
+    // Execution must fail closed with VaultFrozen (#4) while paused
+    let res = vault.try_execute_guarded(
+        &owner,
+        &agent,
+        &token_addr,
+        &strat_id,
+        &symbol_short!("run_trade"),
+        &args,
+        &10_000_000,
+    );
+    assert!(res.is_err());
+
+    // Owner withdrawal must still succeed while paused
+    vault.withdraw_vault(&owner, &agent, &token_addr, &40_000_000);
+    assert_eq!(token_client.balance(&vault.address), 60_000_000);
+
+    // Unpausing restores guarded execution
+    vault.set_vault_paused(&owner, &agent, &token_addr, &false);
+    let profit = vault.execute_guarded(
+        &owner,
+        &agent,
+        &token_addr,
+        &strat_id,
+        &symbol_short!("run_trade"),
+        &args,
+        &10_000_000,
+    );
+    assert_eq!(profit, 10_000_000);
+}
+
+#[test]
+fn test_timelocked_hurdle_update_enforces_delay_and_applies() {
+    let env = Env::default();
+    let (vault, _, token_addr, owner, agent) = setup_vault(&env);
+
+    vault.deposit_vault(&owner, &agent, &token_addr, &100_000_000, &500_000);
+    env.ledger().set_timestamp(1_000);
+
+    let effective_at = vault.schedule_min_profit_update(&owner, &agent, &token_addr, &2_000_000, &3_600);
+    assert_eq!(effective_at, 4_600);
+    let pending = vault.get_pending_min_profit_update(&owner, &agent, &token_addr).unwrap();
+    assert_eq!(pending.new_min_profit_stroops, 2_000_000);
+
+    // Applying before timelock expires must fail with TimelockNotElapsed (#9)
+    env.ledger().set_timestamp(4_599);
+    assert!(vault.try_apply_min_profit_update(&owner, &agent, &token_addr).is_err());
+    assert_eq!(vault.get_vault(&owner, &agent, &token_addr).unwrap().min_profit_stroops, 500_000);
+
+    // Applying at or after effective_at succeeds and clears pending update
+    env.ledger().set_timestamp(4_600);
+    let applied = vault.apply_min_profit_update(&owner, &agent, &token_addr);
+    assert_eq!(applied, 2_000_000);
+    assert_eq!(vault.get_vault(&owner, &agent, &token_addr).unwrap().min_profit_stroops, 2_000_000);
+    assert!(vault.get_pending_min_profit_update(&owner, &agent, &token_addr).is_none());
 }
