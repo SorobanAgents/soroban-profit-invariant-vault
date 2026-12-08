@@ -45,6 +45,10 @@ pub enum DataKey {
 
 const VAULT_EVENT: Symbol = symbol_short!("vault");
 
+/// Persistent storage TTL threshold (~1 day at ~5s/ledger) and extension (~30 days).
+pub const VAULT_TTL_THRESHOLD: u32 = 17_280;
+pub const VAULT_TTL_EXTEND_TO: u32 = 518_400;
+
 #[contract]
 pub struct ProfitInvariantVaultContract;
 
@@ -94,6 +98,9 @@ impl ProfitInvariantVaultContract {
         };
         policy.frozen = false;
         env.storage().persistent().set(&key, &policy);
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, VAULT_TTL_THRESHOLD, VAULT_TTL_EXTEND_TO);
 
         let vault = env.current_contract_address();
         token::Client::new(&env, &token).transfer(&owner, &vault, &amount);
@@ -172,6 +179,9 @@ impl ProfitInvariantVaultContract {
             .ok_or(Error::InvalidAmount)?;
         policy.total_profitable_runs += 1;
         env.storage().persistent().set(&key, &policy);
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, VAULT_TTL_THRESHOLD, VAULT_TTL_EXTEND_TO);
 
         env.events().publish(
             (VAULT_EVENT, symbol_short!("settled")),

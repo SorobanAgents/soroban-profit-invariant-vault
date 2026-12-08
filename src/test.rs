@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use super::*;
-use soroban_sdk::{testutils::Address as _, token, Address, Env, IntoVal, Vec};
+use soroban_sdk::{testutils::{Address as _, Ledger}, token, Address, Env, IntoVal, Vec};
 
 #[contract]
 pub struct MockStrategyContract;
@@ -139,4 +139,41 @@ fn test_owner_can_freeze_and_withdraw_safely() {
         &args,
         &10_000_000,
     );
+}
+
+#[test]
+fn test_vault_persistent_ttl_extended_across_ledger_progression() {
+    let env = Env::default();
+    let (vault, strat_id, token_addr, owner, agent) = setup_vault(&env);
+
+    vault.deposit_vault(&owner, &agent, &token_addr, &100_000_000, &500_000);
+
+    // Advance ledger sequence beyond default persistent TTL
+    env.ledger().with_mut(|li| {
+        li.sequence_number += 20_000;
+    });
+    assert!(vault.get_vault(&owner, &agent, &token_addr).is_some());
+
+    // Execute guarded strategy and bump ledger again; vault remains live and accessible
+    let mut args: Vec<Val> = Vec::new(&env);
+    args.push_back(token_addr.into_val(&env));
+    args.push_back(vault.address.into_val(&env));
+    args.push_back(52_000_000i128.into_val(&env));
+    let profit = vault.execute_guarded(
+        &owner,
+        &agent,
+        &token_addr,
+        &strat_id,
+        &symbol_short!("run_trade"),
+        &args,
+        &50_000_000,
+    );
+    assert_eq!(profit, 2_000_000);
+
+    env.ledger().with_mut(|li| {
+        li.sequence_number += 25_000;
+    });
+    let state = vault.get_vault(&owner, &agent, &token_addr).unwrap();
+    assert_eq!(state.total_profitable_runs, 1);
+    assert_eq!(state.allocated_stroops, 102_000_000);
 }
