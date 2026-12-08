@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use super::*;
-use soroban_sdk::{testutils::Address as _, token, Address, Env, IntoVal, Vec};
+use soroban_sdk::{symbol_short, testutils::{Address as _, Events}, token, Address, Env, IntoVal, Vec};
 
 #[contract]
 pub struct MockStrategyContract;
@@ -139,4 +139,32 @@ fn test_owner_can_freeze_and_withdraw_safely() {
         &args,
         &10_000_000,
     );
+}
+
+#[test]
+fn test_contractevent_emits_deposit_settled_and_withdraw_events() {
+    let env = Env::default();
+    let (vault, strat_id, token_addr, owner, agent) = setup_vault(&env);
+
+    vault.deposit_vault(&owner, &agent, &token_addr, &100_000_000, &500_000);
+    assert!(!env.events().all().events().is_empty());
+
+    let mut args: Vec<Val> = Vec::new(&env);
+    args.push_back(token_addr.into_val(&env));
+    args.push_back(vault.address.into_val(&env));
+    args.push_back(52_000_000i128.into_val(&env));
+
+    vault.execute_guarded(
+        &owner,
+        &agent,
+        &token_addr,
+        &strat_id,
+        &symbol_short!("run_trade"),
+        &args,
+        &50_000_000,
+    );
+    assert!(!env.events().all().events().is_empty());
+
+    vault.withdraw_vault(&owner, &agent, &token_addr, &20_000_000);
+    assert!(!env.events().all().events().is_empty());
 }

@@ -1,6 +1,6 @@
 #![no_std]
 use soroban_sdk::{
-    contract, contracterror, contractimpl, contractmeta, contracttype, symbol_short, token,
+    contract, contracterror, contractevent, contractimpl, contractmeta, contracttype, token,
     Address, Env, Symbol, Val, Vec,
 };
 
@@ -43,7 +43,29 @@ pub enum DataKey {
     Vault(Address, Address, Address), // (owner, agent, token)
 }
 
-const VAULT_EVENT: Symbol = symbol_short!("vault");
+#[contractevent(topics = ["vault", "deposit"])]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VaultDeposited {
+    pub owner: Address,
+    pub agent: Address,
+    pub amount: i128,
+}
+
+#[contractevent(topics = ["vault", "settled"])]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VaultSettled {
+    pub agent: Address,
+    pub target_contract: Address,
+    pub net_delta: i128,
+}
+
+#[contractevent(topics = ["vault", "withdraw"])]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VaultWithdrawn {
+    pub owner: Address,
+    pub agent: Address,
+    pub amount: i128,
+}
 
 #[contract]
 pub struct ProfitInvariantVaultContract;
@@ -98,8 +120,12 @@ impl ProfitInvariantVaultContract {
         let vault = env.current_contract_address();
         token::Client::new(&env, &token).transfer(&owner, &vault, &amount);
 
-        env.events()
-            .publish((VAULT_EVENT, symbol_short!("deposit")), (owner, agent, amount));
+        VaultDeposited {
+            owner,
+            agent,
+            amount,
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -173,10 +199,12 @@ impl ProfitInvariantVaultContract {
         policy.total_profitable_runs += 1;
         env.storage().persistent().set(&key, &policy);
 
-        env.events().publish(
-            (VAULT_EVENT, symbol_short!("settled")),
-            (agent, target_contract, net_delta),
-        );
+        VaultSettled {
+            agent,
+            target_contract,
+            net_delta,
+        }
+        .publish(&env);
 
         Ok(net_delta)
     }
@@ -212,8 +240,12 @@ impl ProfitInvariantVaultContract {
         let vault = env.current_contract_address();
         token::Client::new(&env, &token).transfer(&vault, &owner, &amount);
 
-        env.events()
-            .publish((VAULT_EVENT, symbol_short!("withdraw")), (owner, agent, amount));
+        VaultWithdrawn {
+            owner,
+            agent,
+            amount,
+        }
+        .publish(&env);
         Ok(())
     }
 
