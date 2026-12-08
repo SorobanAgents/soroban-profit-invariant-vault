@@ -1,6 +1,6 @@
 #![no_std]
 use soroban_sdk::{
-    contract, contracterror, contractimpl, contractmeta, contracttype, symbol_short, token,
+    contract, contracterror, contractevent, contractimpl, contractmeta, contracttype, symbol_short, token,
     Address, Env, Symbol, Val, Vec,
 };
 
@@ -22,6 +22,45 @@ pub enum Error {
     ReentrancyLocked = 6,
     InsufficientVaultBalance = 7,
     InvalidMinProfit = 8,
+    HurdleUpdateNotPending = 9,
+    HurdleTimelockActive = 10,
+}
+
+/// Default timelock delay (in seconds) before a scheduled hurdle update can be applied.
+pub const HURDLE_TIMELOCK_SECONDS: u64 = 3_600;
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PendingHurdleUpdate {
+    pub new_min_profit_stroops: i128,
+    pub execute_after: u64,
+}
+
+#[contractevent(topics = ["vault", "paused"])]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VaultPauseToggled {
+    pub owner: Address,
+    pub agent: Address,
+    pub paused: bool,
+}
+
+#[contractevent(topics = ["vault", "hrd_sch"])]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HurdleUpdateScheduled {
+    pub owner: Address,
+    pub agent: Address,
+    pub token: Address,
+    pub new_min_profit_stroops: i128,
+    pub execute_after: u64,
+}
+
+#[contractevent(topics = ["vault", "hrd_app"])]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HurdleUpdateApplied {
+    pub owner: Address,
+    pub agent: Address,
+    pub token: Address,
+    pub new_min_profit_stroops: i128,
 }
 
 #[contracttype]
@@ -41,6 +80,8 @@ pub struct VaultPolicy {
 #[contracttype]
 pub enum DataKey {
     Vault(Address, Address, Address), // (owner, agent, token)
+    AgentPaused(Address, Address),    // (owner, agent)
+    PendingHurdle(Address, Address, Address), // (owner, agent, token)
 }
 
 const VAULT_EVENT: Symbol = symbol_short!("vault");
@@ -129,7 +170,12 @@ impl ProfitInvariantVaultContract {
             .get(&key)
             .ok_or(Error::VaultNotFound)?;
 
-        if policy.frozen {
+        let agent_paused = env
+            .storage()
+            .persistent()
+            .get::<DataKey, bool>(&DataKey::AgentPaused(owner.clone(), agent.clone()))
+            .unwrap_or(false);
+        if policy.frozen || agent_paused {
             return Err(Error::VaultFrozen);
         }
         if policy.executing {
@@ -237,6 +283,131 @@ impl ProfitInvariantVaultContract {
         policy.frozen = frozen;
         env.storage().persistent().set(&key, &policy);
         Ok(())
+    }
+
+
+    /// Emergency circuit-breaker pause/unpause for an agent across all vaults owned by `owner`.
+    /// When paused, `execute_guarded` rejects all executions while `withdraw_vault` remains available.
+    pub fn set_vault_paused(
+        env: Env,
+        owner: Address,
+        agent: Address,
+        paused: bool,
+    ) -> Result<(), Error> {
+        owner.require_auth();
+
+        let key = DataKey::AgentPaused(owner.clone(), agent.clone());
+        env.storage().persistent().set(&key, &paused);
+        VaultPauseToggled {
+            owner,
+            agent,
+            paused,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    /// Returns whether the emergency circuit-breaker pause is active for `(owner, agent)`.
+    pub fn is_vault_paused(env: Env, owner: Address, agent: Address) -> bool {
+        env.storage()
+            .persistent()
+            .get::<DataKey, bool>(&DataKey::AgentPaused(owner, agent))
+            .unwrap_or(false)
+    }
+
+    /// Schedule a time-locked minimum profit hurdle update for an existing vault.
+    pub fn schedule_hurdle_update(
+        env: Env,
+        owner: Address,
+        agent: Address,
+        token: Address,
+        new_min_profit_stroops: i128,
+    ) -> Result<u64, Error> {
+        owner.require_auth();
+
+        if new_min_profit_stroops < 0 {
+            return Err(Error::InvalidMinProfit);
+        }
+
+        let vault_key = DataKey::Vault(owner.clone(), agent.clone(), token.clone());
+        if !env.storage().persistent().has(&vault_key) {
+            return Err(Error::VaultNotFound);
+        }
+
+        let execute_after = env
+            .ledger()
+            .timestamp()
+            .saturating_add(HURDLE_TIMELOCK_SECONDS);
+        let pending = PendingHurdleUpdate {
+            new_min_profit_stroops,
+            execute_after,
+        };
+        env.storage()
+            .persistent()
+            .set(&DataKey::PendingHurdle(owner.clone(), agent.clone(), token.clone()), &pending);
+
+        HurdleUpdateScheduled {
+            owner,
+            agent,
+            token,
+            new_min_profit_stroops,
+            execute_after,
+        }
+        .publish(&env);
+        Ok(execute_after)
+    }
+
+    /// Apply a previously scheduled hurdle update once its timelock has elapsed.
+    pub fn apply_hurdle_update(
+        env: Env,
+        owner: Address,
+        agent: Address,
+        token: Address,
+    ) -> Result<i128, Error> {
+        owner.require_auth();
+
+        let pending_key = DataKey::PendingHurdle(owner.clone(), agent.clone(), token.clone());
+        let pending: PendingHurdleUpdate = env
+            .storage()
+            .persistent()
+            .get(&pending_key)
+            .ok_or(Error::HurdleUpdateNotPending)?;
+
+        if env.ledger().timestamp() < pending.execute_after {
+            return Err(Error::HurdleTimelockActive);
+        }
+
+        let vault_key = DataKey::Vault(owner.clone(), agent.clone(), token.clone());
+        let mut policy: VaultPolicy = env
+            .storage()
+            .persistent()
+            .get(&vault_key)
+            .ok_or(Error::VaultNotFound)?;
+
+        policy.min_profit_stroops = pending.new_min_profit_stroops;
+        env.storage().persistent().set(&vault_key, &policy);
+        env.storage().persistent().remove(&pending_key);
+
+        HurdleUpdateApplied {
+            owner,
+            agent,
+            token,
+            new_min_profit_stroops: pending.new_min_profit_stroops,
+        }
+        .publish(&env);
+        Ok(pending.new_min_profit_stroops)
+    }
+
+    /// Query any pending time-locked hurdle update for a vault.
+    pub fn get_pending_hurdle(
+        env: Env,
+        owner: Address,
+        agent: Address,
+        token: Address,
+    ) -> Option<PendingHurdleUpdate> {
+        env.storage()
+            .persistent()
+            .get(&DataKey::PendingHurdle(owner, agent, token))
     }
 
     /// Query current vault policy and profit metrics.

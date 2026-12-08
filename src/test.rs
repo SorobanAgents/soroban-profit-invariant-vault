@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use super::*;
-use soroban_sdk::{testutils::Address as _, token, Address, Env, IntoVal, Vec};
+use soroban_sdk::{testutils::{Address as _, Ledger}, token, Address, Env, IntoVal, Vec};
 
 #[contract]
 pub struct MockStrategyContract;
@@ -138,5 +138,109 @@ fn test_owner_can_freeze_and_withdraw_safely() {
         &symbol_short!("run_trade"),
         &args,
         &10_000_000,
+    );
+}
+
+#[test]
+fn test_set_vault_paused_blocks_execute_guarded_and_allows_withdraw() {
+    let env = Env::default();
+    let (vault, strat_id, token_addr, owner, agent) = setup_vault(&env);
+    let token_client = token::Client::new(&env, &token_addr);
+
+    vault.deposit_vault(&owner, &agent, &token_addr, &100_000_000, &500_000);
+    assert!(!vault.is_vault_paused(&owner, &agent));
+
+    vault.set_vault_paused(&owner, &agent, &true);
+    assert!(vault.is_vault_paused(&owner, &agent));
+
+    let mut args: Vec<Val> = Vec::new(&env);
+    args.push_back(token_addr.into_val(&env));
+    args.push_back(vault.address.into_val(&env));
+    args.push_back(52_000_000i128.into_val(&env));
+
+    // Execution must be rejected while paused
+    let res = vault.try_execute_guarded(
+        &owner,
+        &agent,
+        &token_addr,
+        &strat_id,
+        &symbol_short!("run_trade"),
+        &args,
+        &50_000_000,
+    );
+    assert_eq!(res, Err(Ok(Error::VaultFrozen)));
+
+    // Owner withdrawal must still succeed while paused
+    vault.withdraw_vault(&owner, &agent, &token_addr, &60_000_000);
+    assert_eq!(token_client.balance(&vault.address), 40_000_000);
+    assert_eq!(
+        vault.get_vault(&owner, &agent, &token_addr).unwrap().allocated_stroops,
+        40_000_000
+    );
+
+    // Unpausing restores execution
+    vault.set_vault_paused(&owner, &agent, &false);
+    assert!(!vault.is_vault_paused(&owner, &agent));
+
+    let mut args2: Vec<Val> = Vec::new(&env);
+    args2.push_back(token_addr.into_val(&env));
+    args2.push_back(vault.address.into_val(&env));
+    args2.push_back(12_000_000i128.into_val(&env));
+
+    let profit = vault.execute_guarded(
+        &owner,
+        &agent,
+        &token_addr,
+        &strat_id,
+        &symbol_short!("run_trade"),
+        &args2,
+        &10_000_000,
+    );
+    assert_eq!(profit, 2_000_000);
+}
+
+#[test]
+fn test_timelocked_hurdle_update_enforces_delay_and_applies() {
+    let env = Env::default();
+    env.ledger().set_timestamp(10_000);
+    let (vault, _strat_id, token_addr, owner, agent) = setup_vault(&env);
+
+    vault.deposit_vault(&owner, &agent, &token_addr, &100_000_000, &500_000);
+
+    // Negative hurdle rejected
+    assert_eq!(
+        vault.try_schedule_hurdle_update(&owner, &agent, &token_addr, &-1),
+        Err(Ok(Error::InvalidMinProfit))
+    );
+
+    // Schedule hurdle update to 1_500_000 stroops
+    let execute_after = vault.schedule_hurdle_update(&owner, &agent, &token_addr, &1_500_000);
+    assert_eq!(execute_after, 10_000 + HURDLE_TIMELOCK_SECONDS);
+
+    let pending = vault.get_pending_hurdle(&owner, &agent, &token_addr).unwrap();
+    assert_eq!(pending.new_min_profit_stroops, 1_500_000);
+    assert_eq!(pending.execute_after, execute_after);
+
+    // Applying 1 second before timelock expires fails
+    env.ledger().set_timestamp(execute_after - 1);
+    assert_eq!(
+        vault.try_apply_hurdle_update(&owner, &agent, &token_addr),
+        Err(Ok(Error::HurdleTimelockActive))
+    );
+
+    // Applying at exact execute_after timestamp succeeds
+    env.ledger().set_timestamp(execute_after);
+    let applied = vault.apply_hurdle_update(&owner, &agent, &token_addr);
+    assert_eq!(applied, 1_500_000);
+    assert_eq!(
+        vault.get_vault(&owner, &agent, &token_addr).unwrap().min_profit_stroops,
+        1_500_000
+    );
+    assert!(vault.get_pending_hurdle(&owner, &agent, &token_addr).is_none());
+
+    // Re-applying with no pending update fails
+    assert_eq!(
+        vault.try_apply_hurdle_update(&owner, &agent, &token_addr),
+        Err(Ok(Error::HurdleUpdateNotPending))
     );
 }
