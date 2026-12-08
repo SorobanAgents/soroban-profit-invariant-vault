@@ -217,6 +217,38 @@ impl ProfitInvariantVaultContract {
         Ok(())
     }
 
+    /// Update `min_profit_stroops` hurdle on an existing vault without requiring an additional deposit.
+    /// Guarded by `owner.require_auth()` and rejects negative hurdles with `Error::InvalidMinProfit`.
+    pub fn update_min_profit(
+        env: Env,
+        owner: Address,
+        agent: Address,
+        token: Address,
+        min_profit_stroops: i128,
+    ) -> Result<(), Error> {
+        owner.require_auth();
+
+        if min_profit_stroops < 0 {
+            return Err(Error::InvalidMinProfit);
+        }
+
+        let key = DataKey::Vault(owner.clone(), agent.clone(), token);
+        let mut policy: VaultPolicy = env
+            .storage()
+            .persistent()
+            .get(&key)
+            .ok_or(Error::VaultNotFound)?;
+
+        policy.min_profit_stroops = min_profit_stroops;
+        env.storage().persistent().set(&key, &policy);
+
+        env.events().publish(
+            (VAULT_EVENT, symbol_short!("hurdle")),
+            (owner, agent, min_profit_stroops),
+        );
+        Ok(())
+    }
+
     /// Emergency freeze/unfreeze by vault owner.
     pub fn set_frozen(
         env: Env,

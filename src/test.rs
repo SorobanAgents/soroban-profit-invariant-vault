@@ -140,3 +140,50 @@ fn test_owner_can_freeze_and_withdraw_safely() {
         &10_000_000,
     );
 }
+
+#[test]
+fn test_update_min_profit_adjusts_hurdle_without_deposit() {
+    let env = Env::default();
+    let (vault, strat_id, token_addr, owner, agent) = setup_vault(&env);
+
+    vault.deposit_vault(&owner, &agent, &token_addr, &100_000_000, &500_000);
+    assert_eq!(vault.get_vault(&owner, &agent, &token_addr).unwrap().min_profit_stroops, 500_000);
+
+    // Raise hurdle to 5_000_000 without depositing additional funds
+    vault.update_min_profit(&owner, &agent, &token_addr, &5_000_000);
+    let updated = vault.get_vault(&owner, &agent, &token_addr).unwrap();
+    assert_eq!(updated.min_profit_stroops, 5_000_000);
+    assert_eq!(updated.allocated_stroops, 100_000_000);
+
+    // A +2_000_000 trade now violates the raised hurdle
+    let mut args: Vec<Val> = Vec::new(&env);
+    args.push_back(token_addr.into_val(&env));
+    args.push_back(vault.address.into_val(&env));
+    args.push_back(52_000_000i128.into_val(&env));
+    let failed = vault.try_execute_guarded(&owner, &agent, &token_addr, &strat_id, &symbol_short!("run_trade"), &args, &50_000_000);
+    assert!(failed.is_err());
+
+    // Lower hurdle to 0 (break-even allowed) and verify the same trade succeeds
+    vault.update_min_profit(&owner, &agent, &token_addr, &0);
+    let profit = vault.execute_guarded(&owner, &agent, &token_addr, &strat_id, &symbol_short!("run_trade"), &args, &50_000_000);
+    assert_eq!(profit, 2_000_000);
+}
+
+#[test]
+#[should_panic(expected = "Error(Contract, #8)")]
+fn test_update_min_profit_rejects_negative_hurdle() {
+    let env = Env::default();
+    let (vault, _, token_addr, owner, agent) = setup_vault(&env);
+
+    vault.deposit_vault(&owner, &agent, &token_addr, &100_000_000, &500_000);
+    vault.update_min_profit(&owner, &agent, &token_addr, &-1);
+}
+
+#[test]
+#[should_panic(expected = "Error(Contract, #2)")]
+fn test_update_min_profit_rejects_missing_vault() {
+    let env = Env::default();
+    let (vault, _, token_addr, owner, agent) = setup_vault(&env);
+
+    vault.update_min_profit(&owner, &agent, &token_addr, &100_000);
+}
